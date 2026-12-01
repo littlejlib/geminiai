@@ -38,13 +38,7 @@ class ApiContractTest {
     /** A plain default mapper (no configuration) must also tolerate fields Google adds later. */
     @Test
     void listModelsResponseWithUnknownFieldsParses() throws Exception {
-        String body = """
-            {"models":[{"name":"models/x","version":"1","displayName":"X",
-              "inputTokenLimit":1000,"outputTokenLimit":100,
-              "supportedGenerationMethods":["generateContent"],
-              "someFutureField":{"a":1},"thinking":true}],
-             "nextPageToken":"t","anotherNewField":[1,2]}
-            """;
+        var body = new String(ApiContractTest.class.getResourceAsStream("/list-models-unknown-fields.json").readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         Models m = new ObjectMapper().readValue(body, Models.class);
         assertEquals(1, m.models().size());
         assertEquals("models/x", m.models().get(0).name());

@@ -8,7 +8,7 @@ A small Java client for the Gemini API (Google AI Studio API keys). It covers wh
 <dependency>
     <groupId>io.github.littlejlib</groupId>
     <artifactId>littlejlib-geminiai</artifactId>
-    <version>1.3</version>
+    <version>1.4</version>
 </dependency>
 ```
 
@@ -22,6 +22,20 @@ var response = api.generateContent("gemini-2.5-flash", request, apiKey);
 ```
 
 Streaming: `api.streamGenerateContentWithCallback(model, request, apiKey, chunk -> ...)`. Files: `api.uploadFile(path, displayName, apiKey)`, then reference the returned URI in a `FileData` part.
+
+## Interactions API: clip audio or video to an interval
+
+`createInteraction` posts to `v1beta/interactions`. Unlike generateContent, a media input there can be clipped: only that interval is processed and billed, and the timestamps the model writes stay positions in the whole file. So a long transcription can be split into windows, or resumed after a failure, on one uploaded file.
+
+```java
+var r = api.createInteraction(InteractionRequest.of("gemini-3-flash-preview",
+        InputBlock.ofAudio(file.uri(), "audio/ogg").clip(Duration.ofMinutes(25), Duration.ofMinutes(30)),
+        InputBlock.ofText("Transcribe with [MM:SS] timestamps.")), apiKey);
+r.text();                       // the model output
+r.usage().inputTokens("audio"); // billed audio tokens, for the clip only
+```
+
+On generateContent the equivalent `video_metadata` offsets are ignored for audio (measured: the whole file is billed).
 
 ## Notes
 

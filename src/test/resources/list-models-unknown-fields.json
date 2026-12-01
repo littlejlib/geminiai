@@ -1,0 +1,5 @@
+{"models":[{"name":"models/x","version":"1","displayName":"X",
+  "inputTokenLimit":1000,"outputTokenLimit":100,
+  "supportedGenerationMethods":["generateContent"],
+  "someFutureField":{"a":1},"thinking":true}],
+ "nextPageToken":"t","anotherNewField":[1,2]}

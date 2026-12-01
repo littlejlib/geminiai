@@ -85,6 +85,53 @@ public class GeminiApiService {
         }
     }
 
+    // --- Interactions API (v1beta) ---
+
+    private String apiBase = "https://generativelanguage.googleapis.com/v1beta/";
+
+    /** Base URL for the Interactions API, ending in "/" (default the v1beta root); for a proxy or a test server. */
+    public GeminiApiService apiBaseUrl(String url) { this.apiBase = url; return this; }
+
+    /**
+     * Runs one interaction ({@code POST v1beta/interactions}). Unlike generateContent, an audio or video input can be
+     * clipped ({@link littlejlib.geminiai.interactions.InputBlock#clip}): only that interval is processed and billed,
+     * so a failed transcription can resume from a timestamp on the same uploaded file.
+     */
+    public littlejlib.geminiai.interactions.InteractionResponse createInteraction(
+            littlejlib.geminiai.interactions.InteractionRequest request, String apiKey) throws GeminiClientException {
+        String json;
+        try {
+            json = objMapper.writeValueAsString(request);
+        } catch (JsonProcessingException e) {
+            throw new GeminiClientException("Failed to serialize interaction request", e);
+        }
+        var req = HttpRequest.newBuilder(URI.create(apiBase + "interactions"))
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .build();
+        try {
+            var res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
+            if (res.statusCode() >= 200 && res.statusCode() < 300) {
+                try {
+                    return objMapper.readValue(res.body(), littlejlib.geminiai.interactions.InteractionResponse.class);
+                } catch (JsonProcessingException e) {
+                    throw new GeminiClientException("Failed to parse interaction response", e, res);
+                }
+            }
+            var message = res.body();
+            try {
+                var node = objMapper.readTree(res.body()).path("error").path("message");
+                if (!node.isMissingNode()) message = node.asText();
+            } catch (JsonProcessingException ignored) {
+                // keep the raw body
+            }
+            throw new GeminiClientException("Interaction failed with HTTP " + res.statusCode() + ": " + message, res);
+        } catch (IOException | InterruptedException e) {
+            throw new GeminiClientException("Interaction HTTP request failed", e);
+        }
+    }
+
     // --- Endpoint Builders (Legacy API Key) ---
     private String buildModelEndpoint(String modelId, GenerationMethods method, String apiKey) {
         String endpoint = modelsBase + modelId + ":" + method.name() + "?key=" + apiKey;

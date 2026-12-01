@@ -1,0 +1,7 @@
+{"id":"v1_x","status":"completed","model":"some-model","object":"interaction",
+ "usage":{"total_tokens":3000,"total_input_tokens":2284,"total_output_tokens":400,"total_thought_tokens":316,
+          "total_cached_tokens":0,"input_tokens_by_modality":[{"modality":"audio","tokens":2251},{"modality":"text","tokens":33}],
+          "some_new_field":1},
+ "steps":[{"type":"thought","signature":"abc"},
+          {"type":"model_output","content":[{"type":"text","text":"[25:00] first line\n"},{"type":"text","text":"[26:29] last line"}]}],
+ "another_new_field":{"a":1}}
