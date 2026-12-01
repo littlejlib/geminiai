@@ -27,6 +27,7 @@ Streaming: `api.streamGenerateContentWithCallback(model, request, apiKey, chunk 
 
 - `SafetyThreshold` values match the API's `HarmBlockThreshold` enum (`BLOCK_LOW_AND_ABOVE` 1 ... `OFF` 5). Before 1.2 three of them were wrong.
 - All response classes ignore unknown JSON fields, so new fields added by the API do not break parsing.
+- Every call is time-limited (since 1.4): `requestTimeout` (default 10 min, the whole exchange for non-streaming calls), `uploadTimeout` (30 min), and `streamIdleTimeout` (5 min without data closes a stream with an `HttpTimeoutException`; chunks received before that have already reached your callback). Set any of them on `GeminiApiService`, or `null` for no limit. Give your `HttpClient` a `connectTimeout` too.
 - The API's rate limits apply per Google Cloud project, not per key.
 
 ## License

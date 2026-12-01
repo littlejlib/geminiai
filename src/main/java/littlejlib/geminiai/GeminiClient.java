@@ -102,7 +102,7 @@ public class GeminiClient implements Callable<Integer> {
     // Initializes services using shared HttpClient and ObjectMapper
     public GeminiClient() {
         // Consider dependency injection framework for larger apps
-        HttpClient httpClient = HttpClient.newHttpClient();
+        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(30)).build();
         ObjectMapper objMapper = new ObjectMapper()
                 .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 

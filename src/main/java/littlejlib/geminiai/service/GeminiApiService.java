@@ -29,6 +29,11 @@ import java.util.ArrayList; // Import List if needed elsewhere
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class GeminiApiService {
 
@@ -38,14 +43,51 @@ public class GeminiApiService {
     private final HttpClient httpClient;
     private final ObjectMapper objMapper;
 
+    private String modelsBase = API_BASE_ENDPOINT;
+    private Duration requestTimeout = Duration.ofMinutes(10);
+    private Duration uploadTimeout = Duration.ofMinutes(30);
+    private Duration streamIdleTimeout = Duration.ofMinutes(5);
+
     public GeminiApiService(HttpClient httpClient, ObjectMapper objMapper) {
         this.httpClient = httpClient;
         this.objMapper = objMapper;
     }
 
+    /** Whole-exchange limit for non-streaming calls, and the wait for a stream's response headers. {@code null} = no limit. Default 10 min. */
+    public GeminiApiService requestTimeout(Duration t) { this.requestTimeout = t; return this; }
+
+    /** Limit for sending a file's bytes to the File API. {@code null} = no limit. Default 30 min. */
+    public GeminiApiService uploadTimeout(Duration t) { this.uploadTimeout = t; return this; }
+
+    /** A stream that delivers no data for this long is closed and fails with a timeout. {@code null} = never. Default 5 min. */
+    public GeminiApiService streamIdleTimeout(Duration t) { this.streamIdleTimeout = t; return this; }
+
+    /** Base URL of the models endpoint, ending in "/" (default {@value #API_BASE_ENDPOINT}); for a proxy or a test server. */
+    public GeminiApiService modelsBaseUrl(String url) { this.modelsBase = url; return this; }
+
+    public Duration requestTimeout() { return requestTimeout; }
+    public Duration uploadTimeout() { return uploadTimeout; }
+    public Duration streamIdleTimeout() { return streamIdleTimeout; }
+
+    /** Sends with an overall time limit; a timeout surfaces as {@link HttpTimeoutException} (an IOException). */
+    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler, Duration timeout)
+            throws IOException, InterruptedException {
+        if (timeout == null) return httpClient.send(req, handler);
+        var future = httpClient.sendAsync(req, handler);
+        try {
+            return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            throw new HttpTimeoutException("No complete response within " + timeout.toSeconds() + " s (request timeout)");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException io) throw io;
+            throw new IOException(e.getCause());
+        }
+    }
+
     // --- Endpoint Builders (Legacy API Key) ---
     private String buildModelEndpoint(String modelId, GenerationMethods method, String apiKey) {
-        String endpoint = API_BASE_ENDPOINT + modelId + ":" + method.name() + "?key=" + apiKey;
+        String endpoint = modelsBase + modelId + ":" + method.name() + "?key=" + apiKey;
         if (method == GenerationMethods.streamGenerateContent) {
             endpoint += "&alt=sse";  // Add SSE parameter for streaming
         }
@@ -53,7 +95,7 @@ public class GeminiApiService {
     }
 
     private String buildListModelsEndpoint(String apiKey) {
-        return API_BASE_ENDPOINT + "?key=" + apiKey;
+        return modelsBase + "?key=" + apiKey;
     }
 
     private String buildUploadStartEndpoint(String apiKey) {
@@ -62,7 +104,7 @@ public class GeminiApiService {
 
     // --- Endpoint Builders (OAuth/AuthenticationProvider) ---
     private String buildModelEndpointWithAuth(String modelId, GenerationMethods method, AuthenticationProvider authProvider) {
-        String baseEndpoint = API_BASE_ENDPOINT + modelId + ":" + method.name();
+        String baseEndpoint = modelsBase + modelId + ":" + method.name();
         if (method == GenerationMethods.streamGenerateContent) {
             baseEndpoint += "?alt=sse";  // Add SSE parameter for streaming
         }
@@ -70,7 +112,7 @@ public class GeminiApiService {
     }
 
     private String buildListModelsEndpointWithAuth(AuthenticationProvider authProvider) {
-        return authProvider.buildAuthenticatedEndpoint(API_BASE_ENDPOINT);
+        return authProvider.buildAuthenticatedEndpoint(modelsBase);
     }
 
     private String buildUploadStartEndpointWithAuth(AuthenticationProvider authProvider) {
@@ -156,7 +198,7 @@ public class GeminiApiService {
                     .build();
 
             try {
-                HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
                 if (res.statusCode() >= 200 && res.statusCode() < 300) {
                     try {
                         Models pageResults = objMapper.readValue(res.body(), Models.class);
@@ -185,7 +227,7 @@ public class GeminiApiService {
 
     // Modified endpoint builder to include the pageToken parameter
     private String buildListModelsEndpoint(String apiKey, String pageToken) {
-        String endpoint = API_BASE_ENDPOINT + "?key=" + apiKey;
+        String endpoint = modelsBase + "?key=" + apiKey;
         if (pageToken != null && !pageToken.isEmpty()) {
             endpoint += "&pageToken=" + pageToken;
         }
@@ -199,7 +241,7 @@ public class GeminiApiService {
                 .header("Content-Type", "application/json")
                 .GET().build();
         try {
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
             if (res.statusCode() >= 200 && res.statusCode() < 300) {
                 try { // Added try-catch for parsing
                     return objMapper.readValue(res.body(), Models.class);
@@ -227,7 +269,7 @@ public class GeminiApiService {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(jsonPayload)).build();
         try {
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
             return parseHttpResponse(res, Response.class);
         } catch (IOException | InterruptedException e) {
             throw new GeminiClientException("Generate content HTTP request failed", e);
@@ -269,7 +311,7 @@ public class GeminiApiService {
                 .header("X-Goog-Upload-Header-Content-Type", mimeType).build();
         try {
             System.out.println("Starting file upload for: " + effectiveDisplayName + " (" + mimeType + ", " + fileSize + " bytes)");
-            HttpResponse<String> startRes = httpClient.send(startReq, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> startRes = send(startReq, HttpResponse.BodyHandlers.ofString(), requestTimeout);
             if (startRes.statusCode() != 200) {
                 throw new GeminiClientException("Failed to start file upload", null, startRes);
             }
@@ -296,7 +338,7 @@ public class GeminiApiService {
                 .build();
         try {
             System.out.println("Uploading file content...");
-            HttpResponse<String> uploadRes = httpClient.send(uploadReq, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> uploadRes = send(uploadReq, HttpResponse.BodyHandlers.ofString(), uploadTimeout);
             if (uploadRes.statusCode() != 200) {
                 String errorDetails = tryParseErrorDetails(uploadRes.body());
                 throw new GeminiClientException("File upload failed. " + errorDetails, null, uploadRes);
@@ -364,7 +406,7 @@ public class GeminiApiService {
                 .build();
 
         try {
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
 
             if (res.statusCode() == 200) {
                 try {
@@ -408,10 +450,10 @@ public class GeminiApiService {
 
         List<Response> responses = new ArrayList<>();
         try {
-            HttpResponse<InputStream> httpResponse = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> httpResponse = send(req, HttpResponse.BodyHandlers.ofInputStream(), requestTimeout);
 
             if (httpResponse.statusCode() >= 200 && httpResponse.statusCode() < 300) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(httpResponse.body(), StandardCharsets.UTF_8))) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(IdleTimeoutInputStream.wrap(httpResponse.body(), streamIdleTimeout), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.startsWith("data: ")) {
@@ -490,10 +532,10 @@ public class GeminiApiService {
                 .build();
 
         try {
-            HttpResponse<InputStream> httpResponse = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> httpResponse = send(req, HttpResponse.BodyHandlers.ofInputStream(), requestTimeout);
 
             if (httpResponse.statusCode() >= 200 && httpResponse.statusCode() < 300) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(httpResponse.body(), StandardCharsets.UTF_8))) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(IdleTimeoutInputStream.wrap(httpResponse.body(), streamIdleTimeout), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.startsWith("data: ")) {
@@ -576,7 +618,7 @@ public class GeminiApiService {
         HttpRequest req = requestBuilder.build();
 
         try {
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
             return parseHttpResponse(res, Response.class);
         } catch (IOException | InterruptedException e) {
             throw new GeminiClientException("Generate content HTTP request failed", e);
@@ -630,7 +672,7 @@ public class GeminiApiService {
         HttpRequest req = requestBuilder.build();
 
         try {
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = send(req, HttpResponse.BodyHandlers.ofString(), requestTimeout);
 
             if (res.statusCode() == 200) {
                 try {
@@ -678,10 +720,10 @@ public class GeminiApiService {
 
         List<Response> responses = new ArrayList<>();
         try {
-            HttpResponse<InputStream> httpResponse = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> httpResponse = send(req, HttpResponse.BodyHandlers.ofInputStream(), requestTimeout);
 
             if (httpResponse.statusCode() >= 200 && httpResponse.statusCode() < 300) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(httpResponse.body(), StandardCharsets.UTF_8))) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(IdleTimeoutInputStream.wrap(httpResponse.body(), streamIdleTimeout), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.startsWith("data: ")) {
@@ -762,10 +804,10 @@ public class GeminiApiService {
         HttpRequest req = requestBuilder.build();
 
         try {
-            HttpResponse<InputStream> httpResponse = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            HttpResponse<InputStream> httpResponse = send(req, HttpResponse.BodyHandlers.ofInputStream(), requestTimeout);
 
             if (httpResponse.statusCode() >= 200 && httpResponse.statusCode() < 300) {
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(httpResponse.body(), StandardCharsets.UTF_8))) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(IdleTimeoutInputStream.wrap(httpResponse.body(), streamIdleTimeout), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         if (line.startsWith("data: ")) {
@@ -839,7 +881,7 @@ public class GeminiApiService {
 
         try {
             System.out.println("Starting file upload for: " + effectiveDisplayName + " (" + mimeType + ", " + fileSize + " bytes)");
-            HttpResponse<String> startRes = httpClient.send(startReq, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> startRes = send(startReq, HttpResponse.BodyHandlers.ofString(), requestTimeout);
             if (startRes.statusCode() != 200) {
                 throw new GeminiClientException("Failed to start file upload", null, startRes);
             }
@@ -870,7 +912,7 @@ public class GeminiApiService {
 
         try {
             System.out.println("Uploading file content...");
-            HttpResponse<String> uploadRes = httpClient.send(uploadReq, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> uploadRes = send(uploadReq, HttpResponse.BodyHandlers.ofString(), uploadTimeout);
             if (uploadRes.statusCode() != 200) {
                 String errorDetails = tryParseErrorDetails(uploadRes.body());
                 throw new GeminiClientException("File upload failed. " + errorDetails, null, uploadRes);
